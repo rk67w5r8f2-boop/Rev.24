@@ -1,0 +1,128 @@
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+from datetime import datetime
+
+# --- CONFIGURATION & STYLING ---
+st.set_page_config(page_title="AIT Training Dashboard", layout="wide")
+
+st.markdown("""
+    <style>
+    .main-header {
+        background-color: #1e293b;
+        padding: 15px;
+        color: white;
+        border-radius: 5px;
+        margin-bottom: 20px;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
+# --- 🛠️ ใส่ลิงก์ Google Sheets ของคุณที่แปลงแล้วตรงนี้ ---
+# ตัวอย่าง: SHEET_URL = "https://docs.google.com/spreadsheets/d/123456789/export?format=csv"
+SHEET_URL = "https://docs.google.com/spreadsheets/d/1mIlpzNA2zgJKpy7eyyMbitiCsgeBy0Tr9zLFJs-i9zE/export?format=csv"
+
+@st.cache_data(ttl=10)  # ดึงข้อมูลใหม่ทุกๆ 10 วินาทีเมื่อมีการรีเฟรช
+def load_data_from_sheets():
+    try:
+        # ดึงข้อมูลจาก Google Sheets ออกมาเป็น DataFrame โดยตรง
+        df = pd.read_csv(SHEET_URL)
+        return df
+    except Exception as e:
+        st.error(f"❌ ไม่สามารถเชื่อมต่อกับ Google Sheets ได้ กรุณาตรวจสอบลิงก์หรือสิทธิ์การแชร์: {e}")
+        return None
+
+# โหลดข้อมูลพนักงาน
+df_emp = load_data_from_sheets()
+
+if df_emp is not None:
+    # --- 📌 SIDEBAR / NAVIGATION MENU ---
+    menu = ["📊 Dashboard", "👥 จัดการพนักงาน (เข้า-ออก)", "📚 หลักสูตรการอบรม"]
+    choice = st.sidebar.radio("เมนูระบบ", menu)
+
+    # --- 1. หน้า DASHBOARD ---
+    if choice == "📊 Dashboard":
+        st.markdown('<div class="main-header"><h2>📊 AIT Training - ภาพรวมการอบรม</h2></div>', unsafe_allow_html=True)
+        
+        # คำนวณตัวเลขสถิติ
+        total_emp = len(df_emp)
+        total_depts = df_emp["แผนก"].nunique() if "แผนก" in df_emp.columns else 0
+        
+        approved_count = len(df_emp[df_emp["สถานะ"] == "อนุมัติ"]) if "สถานะ" in df_emp.columns else 0
+        pending_count = len(df_emp[df_emp["สถานะ"].isin(["รออนุมัติ", "ยื่นรุ่น 1 19/02"])]) if "สถานะ" in df_emp.columns else 0
+        not_trained = total_emp - (approved_count + pending_count)
+        
+        # คำนวณแผนกที่ผ่านเกณฑ์ 80%
+        if "แผนก" in df_emp.columns and "สถานะ" in df_emp.columns:
+            dept_stats = df_emp.groupby("แผนก").agg(
+                total=("รหัส", "count"),
+                passed=("สถานะ", lambda x: (x == "อนุมัติ").sum())
+            )
+            dept_stats["percent"] = (dept_stats["passed"] / dept_stats["total"]) * 100
+            passed_depts = dept_stats[dept_stats["percent"] >= 80]
+            failed_depts = dept_stats[dept_stats["percent"] < 80]
+        else:
+            passed_depts = pd.DataFrame()
+            failed_depts = pd.DataFrame()
+        
+        # --- แถวที่ 1: Metric Cards ---
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric(label="พนักงานทั้งหมด", value=f"{total_emp} คน", delta=f"ทุกแผนก {total_depts} แผนก")
+        with col2:
+            st.metric(label="อบรมแล้ว (อนุมัติ)", value=f"{approved_count} คน", delta=f"{int(approved_count/total_emp*100) if total_emp > 0 else 0}% ของทั้งหมด")
+        with col3:
+            st.metric(label="รอดำเนินการ", value=f"{pending_count} คน", delta="ยื่นหรือรออนุมัติ")
+        with col4:
+            st.metric(label="แผนกผ่านเกณฑ์ 80%", value=f"{len(passed_depts)}/{total_depts} แผนก")
+
+        st.markdown("---")
+        
+        # --- แถวที่ 2: แจ้งเตือนแผนกผ่าน/ไม่ผ่านเกณฑ์ ---
+        col_pass, col_fail = st.columns(2)
+        with col_pass:
+            if len(passed_depts) > 0:
+                st.success(f"✅ **แผนกที่ผ่านเกณฑ์ 80%** \n\n" + ", ".join(passed_depts.index))
+            else:
+                st.success("✅ **แผนกที่ผ่านเกณฑ์ 80%** \n\nยังไม่มีแผนกที่ผ่านเกณฑ์")
+        with col_fail:
+            if len(failed_depts) > 0:
+                st.error(f"⚠️ **แผนกที่ยังไม่ถึง 80%** \n\n" + ", ".join(failed_depts.index))
+            else:
+                st.error("⚠️ **แผนกที่ยังไม่ถึง 80%** \n\nไม่มีแผนกที่ไม่ผ่านเกณฑ์")
+
+        st.markdown("---")
+        
+        # --- แถวที่ 3: กราฟ ---
+        col_chart1, col_chart2 = st.columns(2)
+        with col_chart1:
+            st.subheader("สัดส่วนการอบรม")
+            pie_data = pd.DataFrame({
+                "สถานะ": ["อบรมแล้ว", "รอดำเนินการ", "ยังไม่อบรม"],
+                "จำนวน": [approved_count, pending_count, not_trained]
+            })
+            fig_pie = px.pie(pie_data, values="จำนวน", names="สถานะ", color_discrete_sequence=["#10b981", "#f59e0b", "#e2e8f0"], hole=0.5)
+            st.plotly_chart(fig_pie, use_container_width=True)
+            
+        with col_chart2:
+            st.subheader("Top 10 แผนกที่มีผู้เข้าอบรมมากที่สุด")
+            if not dept_stats.empty:
+                top_depts = dept_stats.sort_values(by="passed", ascending=False).head(10)
+                fig_bar = px.bar(top_depts, y=["passed", "total"], barmode="overlay", color_discrete_sequence=["#38bdf8", "#f1f5f9"])
+                st.plotly_chart(fig_bar, use_container_width=True)
+
+    # --- 2. หน้าดูรายชื่อพนักงาน ---
+    elif choice == "👥 จัดการพนักงาน (เข้า-ออก)":
+        st.markdown('<div class="main-header"><h2>👥 รายชื่อพนักงานในระบบ</h2></div>', unsafe_allow_html=True)
+        st.dataframe(df_emp, use_container_width=True)
+        st.info("💡 หมายเหตุ: การแก้ไข เพิ่ม หรือลบข้อมูล ให้ทำใน Google Sheets ได้เลยครับ หน้าเว็บจะอัปเดตตามอัตโนมัติ")
+
+    # --- 3. หน้าหลักสูตร ---
+    elif choice == "📚 หลักสูตรการอบรม":
+        st.markdown('<div class="main-header"><h2>📚 หลักสูตรการอบรม</h2></div>', unsafe_allow_html=True)
+        if "หลักสูตร" in df_emp.columns:
+            courses = df_emp["หลักสูตร"].dropna().unique()
+            for course in courses:
+                st.write(f"- {course}")
+else:
+    st.warning("⚠️ กรุณาตรวจสอบการตั้งค่าลิงก์ Google Sheets ในโค้ด")
